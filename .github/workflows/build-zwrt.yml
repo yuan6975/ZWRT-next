@@ -136,7 +136,7 @@ jobs:
           if [ "$ADD_EXTRA" = "true" ]; then
             echo "--- 附加包落地检查 ---"
             for pkg in luci-app-ddns ddns-scripts bind-host luci-app-zte-iptv \
-                       luci-app-socat luci-app-upnp \
+                       luci-app-socat luci-app-upnp luci-app-zte-sqm \
                        openssh-sftp-server curl wget-ssl htop luci-app-prism; do
               if grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
                 echo "  [OK]   $pkg"
@@ -186,5 +186,5 @@ jobs:
           body: |
             - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/my.config' }}`
-            - Extra packages: ${{ env.ADD_EXTRA == 'true' && 'ddns / bind-host / zte-iptv / socat / upnp / sftp / curl / wget-ssl / htop / prism' || '未添加' }}
+            - Extra packages: ${{ env.ADD_EXTRA == 'true' && 'ddns / bind-host / zte-iptv / socat / upnp / zte-sqm / sftp / curl / wget-ssl / htop / prism' || '未添加' }}
           files: release/*
