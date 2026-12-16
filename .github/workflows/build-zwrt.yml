@@ -48,15 +48,15 @@ jobs:
       ADD_EXTRA: ${{ github.event_name != 'workflow_dispatch' || inputs.add_extra_packages }}
 
     steps:
-      - name: Checkout config repo
+      - name: 检出配置仓库
         uses: actions/checkout@v4
 
-      - name: Free disk space
+      - name: 释放磁盘空间
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
           df -h
 
-      - name: Install build dependencies
+      - name: 安装编译依赖
         run: |
           sudo apt-get update -y
           sudo apt-get install -y \
@@ -70,7 +70,7 @@ jobs:
             qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo time \
             uglifyjs upx-ucl unzip wget xmlto xsltproc xxd zlib1g-dev zstd u-boot-tools
 
-      - name: Clone fxfall/ZWRT (next)
+      - name: 克隆 fxfall/ZWRT（next 分支）
         id: zwrt
         run: |
           git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
@@ -80,7 +80,7 @@ jobs:
           echo "tag=zwrt-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
 
       # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
-      - name: Restore ccache & dl cache
+      - name: 恢复 ccache 与 dl 缓存
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
         uses: actions/cache@v4
         with:
@@ -92,7 +92,7 @@ jobs:
             zwrt-ccache-${{ hashFiles('configs/**') }}-
             zwrt-ccache-
 
-      - name: Add custom feeds / plugins
+      - name: 添加第三方软件包
         if: env.ADD_EXTRA == 'true'
         working-directory: zwrt
         run: |
@@ -107,13 +107,13 @@ jobs:
           ls -1 package/custom/
           ls -1 package/custom/luci-app-socat/
 
-      - name: Update & install feeds
+      - name: 更新并安装 Feeds
         working-directory: zwrt
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply .config
+      - name: 应用配置文件
         env:
           CONFIG_FILE: ${{ inputs.config_file || 'configs/my.config' }}
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
@@ -147,13 +147,13 @@ jobs:
             done
           fi
 
-      - name: Download sources
+      - name: 下载源码包
         working-directory: zwrt
         run: |
           make download -j$(nproc) || make download -j1
           find dl -size -1024c -exec rm -f {} \;
 
-      - name: Build firmware
+      - name: 编译固件
         working-directory: zwrt
         env:
           ENABLE_CCACHE: ${{ github.event_name != 'workflow_dispatch' || inputs.enable_ccache }}
@@ -167,7 +167,7 @@ jobs:
             CCACHE_DIR="$PWD/.ccache" ccache -s || true
           fi
 
-      - name: Collect artifacts
+      - name: 收集编译产物
         env:
           ALL_KMODS: ${{ inputs.all_kmods || false }}
         run: |
@@ -178,7 +178,7 @@ jobs:
           fi
           ls -lh release/
 
-      - name: Publish GitHub Release
+      - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.zwrt.outputs.tag }}
