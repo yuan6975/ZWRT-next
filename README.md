@@ -76,11 +76,22 @@ target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dts
 
 > **警告**：解锁分区、刷写 bootweb、执行 `fw_setenv` 均有变砖风险。请务必提前备份原厂固件与校准数据，确认操作步骤后再刷机。校准区一旦损坏通常无法恢复。
 
-## 首次安装 bootweb 的建议流程
+## 使用 bootweb 项目
+
+bootweb 项目地址：[sy1989/sg350h-bootweb](https://github.com/sy1989/sg350h-bootweb)
+
+SG350H bootweb 是运行在 RAM 中的独立轻量恢复程序（不是可刷写的 U-Boot），可用于刷机救砖、固件恢复、env 编辑等。其详细安装步骤、串口/TFTP 操作和镜像编译方法请以项目 README 为准。
+
+### 首次安装 bootweb 的建议流程
 
 1. 在 Actions 中手动触发编译，勾选 `unlock_others` 和 `add_envtools`
-2. 下载带 `-unlocked` 后缀的固件并刷入
-3. 完成 bootweb 安装后，再刷回普通版固件（不勾选解锁相关选项）
+2. 下载带 `-unlocked` 后缀的固件并刷入（该固件已解锁 `boot + others` 分区，并预置 `/etc/fw_env.config` 与 `uboot-envtools`）
+3. 按 [sg350h-bootweb 项目说明](https://github.com/sy1989/sg350h-bootweb) 选择安装方式：
+   - 系统可正常启动时，可通过 SSH 使用 `flash_erase` / `nandwrite` / `fw_setenv` 在 `others` 分区写入 bootweb 镜像，并设置 `bootcmd`
+   - 系统无法启动或分区不可写时，通过 U-Boot 控制台 + TFTP 在 `boot` 模式安装
+4. 完成 bootweb 安装并验证可进入恢复页面后，再刷回普通版固件（不勾选解锁相关选项）
+
+> 注意：bootweb 安装涉及分区擦写与 `bootcmd` 修改，请严格按项目文档核对分区编号、偏移和镜像长度，并提前备份 `others` 分区及校准数据。
 
 ## 说明
 
