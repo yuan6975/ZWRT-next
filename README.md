@@ -1,4 +1,4 @@
-# ZWRT-my
+# ZWRT-next
 
 基于 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 的 `next` 分支，使用 GitHub Actions 自动编译并发布 STAR SG350H（ZTE ZX279133）ImmortalWrt/ZWRT 固件的个人构建仓库。
 
