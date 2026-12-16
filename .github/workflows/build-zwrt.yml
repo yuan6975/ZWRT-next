@@ -19,6 +19,14 @@ on:
         description: "同时编译全部 kmod 模块并打包（适合自建 kmod 源）"
         type: boolean
         default: false
+      unlock_others:
+        description: "解锁 boot + others 分区（首次装 bootweb 用，仅 SG350H，默认关）"
+        type: boolean
+        default: false
+      add_envtools:
+        description: "加入 uboot-envtools（fw_setenv 用，配合解锁分区，默认关）"
+        type: boolean
+        default: false
   push:
     branches: [ main ]
     paths:
@@ -46,6 +54,9 @@ jobs:
       # 限制 ccache 容量上限，避免超出 GitHub 仓库免费 10 GB 缓存总额
       CCACHE_MAXSIZE: 4G
       ADD_EXTRA: ${{ github.event_name != 'workflow_dispatch' || inputs.add_extra_packages }}
+      # 解锁分区与 uboot-envtools 仅手动触发且勾选时启用；push 自动编译始终为 false
+      UNLOCK_OTHERS: ${{ github.event_name == 'workflow_dispatch' && inputs.unlock_others }}
+      ENVTOOLS: ${{ github.event_name == 'workflow_dispatch' && inputs.add_envtools }}
 
     steps:
       - name: 检出配置仓库
@@ -76,8 +87,73 @@ jobs:
           git clone --depth=1 -b next https://github.com/fxfall/ZWRT.git zwrt
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
+          SUFFIX=""
+          if [ "${UNLOCK_OTHERS}" = "true" ]; then SUFFIX="-unlocked"; fi
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
-          echo "tag=zwrt-${DATE}-${SHA}" >> "$GITHUB_OUTPUT"
+          echo "tag=zwrt-${DATE}-${SHA}${SUFFIX}" >> "$GITHUB_OUTPUT"
+
+      # ============ 解锁 boot + others：装 bootweb 的前置条件（仅手动勾选） ============
+      # 必须解锁两块，缺一不可：
+      #   others (0x4200000)  放 bootweb 镜像本体
+      #   boot   (0x180000)   放 U-Boot env，fw_setenv bootcmd 要写这里
+      # 保留 parameter tags / GN25L95_datas 只读——光模块校准数据，刷坏不可再生。
+      - name: 解锁 boot 与 others 分区（装 bootweb 前置）
+        if: env.UNLOCK_OTHERS == 'true'
+        working-directory: zwrt
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          p = pathlib.Path("target/linux/zte/files/arch/arm64/boot/dts/zte/zx279133-star-sg350h.dts")
+          src = p.read_text()
+          before = src.count("read-only")
+          total = [0]
+
+          for label in ("boot", "others"):
+              pat = re.compile(r'(label\s*=\s*"' + label + r'";[\s\S]*?)\};')
+
+              def repl(m):
+                  body = m.group(1)
+                  if "reg" not in body:      # 只处理真正的分区节点
+                      return m.group(0)
+                  new_body, n = re.subn(r'[ \t]*read-only;[ \t]*\r?\n', '', body)
+                  total[0] += n
+                  return new_body + "};"
+
+              src = pat.sub(repl, src)
+
+          # 两套分区表（并行 NAND / SPI-NAND）各 boot 1 + others 1 = 4 处
+          if total[0] != 4:
+              sys.exit(f"预期解锁 4 处（boot 2 + others 2），实际 {total[0]} 处，DTS 结构可能已变化，请人工确认")
+
+          # 校准区必须还在，否则拒绝写盘
+          for must in ("parameter tags", "GN25L95_datas"):
+              m = re.search(r'label\s*=\s*"' + must + r'";([\s\S]*?)\};', src)
+              if not m or "read-only" not in m.group(1):
+                  sys.exit(f"{must} 的只读标志丢失，拒绝写入（校准区不能被解锁）")
+
+          p.write_text(src)
+          print(f"已解锁 boot + others 共 {total[0]} 处，read-only {before} -> {src.count('read-only')}")
+          PY
+          git diff --stat || true
+
+      # fw_setenv 的两个前提：uboot-envtools 命令 + /etc/fw_env.config
+      # 默认构建两者都不加；只有手动勾选解锁或加入 uboot-envtools 时才预置
+      - name: 预置 fw_env.config（fw_setenv 用，手动可选）
+        if: env.UNLOCK_OTHERS == 'true' || env.ENVTOOLS == 'true'
+        working-directory: zwrt
+        run: |
+          mkdir -p target/linux/zte/base-files/etc
+          cat > target/linux/zte/base-files/etc/fw_env.config <<'EOF'
+          # STAR SG350H / ZX279133 U-Boot env
+          #   boot 分区: 0x0..0x200000
+          #   0x0..0x180000      BTL + U-Boot 代码（写坏就没救了，别碰）
+          #   0x180000..0x200000 U-Boot env，512 KiB，CRC 覆盖 0x180004..0x200000
+          # 列：device  offset  env_size  sector_size
+          /dev/mtd0 0x180000 0x80000 0x20000
+          EOF
+          echo "--- fw_env.config ---"
+          cat target/linux/zte/base-files/etc/fw_env.config
 
       # 必须在 git clone 之后恢复缓存，否则非空 zwrt/ 目录会导致 git clone 失败
       - name: 恢复 ccache 与 dl 缓存
@@ -126,6 +202,9 @@ jobs:
           if [ "${ALL_KMODS}" = "true" ]; then
             echo "CONFIG_ALL_KMODS=y" >> zwrt/.config
           fi
+          if [ "${ENVTOOLS}" = "true" ]; then
+            echo "CONFIG_PACKAGE_uboot-envtools=y" >> zwrt/.config
+          fi
           cd zwrt
           make defconfig
 
@@ -145,6 +224,14 @@ jobs:
                 echo "  [MISS] $pkg"
               fi
             done
+          fi
+
+          if [ "$ENVTOOLS" = "true" ]; then
+            if grep -q '^CONFIG_PACKAGE_uboot-envtools=y' .config; then
+              echo "  [OK]   uboot-envtools（手动勾选）"
+            else
+              echo "::warning title=包未生效::uboot-envtools 未进入 .config，fw_setenv 将不可用"
+            fi
           fi
 
       - name: 下载源码包
@@ -178,6 +265,92 @@ jobs:
           fi
           ls -lh release/
 
+      # ============ 固件 DTB 自检：上机前确认解锁有没有编进去 ============
+      - name: 校验固件内的 DTB
+        run: |
+          python3 - <<'PY'
+          import glob, io, os, re, struct, subprocess, sys, tarfile, tempfile
+
+          imgs = glob.glob("release/*sysupgrade*.bin")
+          if not imgs:
+              sys.exit("没有找到 sysupgrade.bin")
+          blob = open(imgs[0], "rb").read()
+
+          kernel = None
+          try:
+              with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as t:
+                  for m in t.getmembers():
+                      if m.name.endswith("/kernel") and m.isfile():
+                          kernel = t.extractfile(m).read()
+                          break
+          except tarfile.TarError:
+              kernel = blob
+          if kernel is None:
+              sys.exit("tar 内未找到 kernel")
+
+          if kernel[:4] == b"\xd0\x0d\xfe\xed":
+              fit = kernel
+          else:
+              size = struct.unpack_from("<I", kernel, 0x58)[0]
+              fit = kernel[0x1E0:0x1E0 + size]
+          if fit[:4] != b"\xd0\x0d\xfe\xed":
+              sys.exit("kernel 中未找到 FIT")
+
+          dtb = None
+          with tempfile.TemporaryDirectory() as d:
+              itb, out = os.path.join(d, "f.itb"), os.path.join(d, "f.dtb")
+              open(itb, "wb").write(fit)
+              for idx in range(6):
+                  r = subprocess.run(["dumpimage", "-T", "flat_dt", "-p", str(idx), "-o", out, itb],
+                                     capture_output=True)
+                  if r.returncode == 0 and os.path.exists(out):
+                      b = open(out, "rb").read()
+                      if b[:4] == b"\xd0\x0d\xfe\xed":
+                          dtb = b
+                          break
+          if dtb is None:
+              sys.exit("未能提取 fdt 段（宿主机缺少 dumpimage？）")
+
+          with tempfile.NamedTemporaryFile(suffix=".dtb", delete=False) as f:
+              f.write(dtb)
+              name = f.name
+          dump = subprocess.run(["fdtdump", name], capture_output=True, text=True).stdout
+          os.unlink(name)
+
+          def ro_state(name):
+              blk = re.findall(r'label = "' + name + r'";([\s\S]*?)\}', dump)
+              return len(blk), sum(1 for b in blk if "read-only" in b)
+
+          boot_cnt, boot_ro = ro_state("boot")
+          others_cnt, others_ro = ro_state("others")
+          total_ro = dump.count("read-only;")
+
+          print(f"DTB {len(dtb)} 字节，read-only 属性 {total_ro} 处")
+          print(f"  boot   : {boot_cnt} 个节点，read-only {boot_ro} 处")
+          print(f"  others : {others_cnt} 个节点，read-only {others_ro} 处")
+
+          want = os.environ.get("UNLOCK_OTHERS") == "true"
+          if want:
+              if boot_ro != 0 or others_ro != 0:
+                  print("::error::本应解锁 boot 与 others，但产物里仍有只读——检查 DTS 是否真的被编译进去")
+                  sys.exit(1)
+              state = "boot + others 均已解锁"
+          else:
+              if boot_ro == 0 or others_ro == 0:
+                  print("::error::本应保持只读，但产物里 boot/others 已解锁——DTS 可能被误改")
+                  sys.exit(1)
+              state = "boot + others 均只读（原版）"
+
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+                  s.write("### 固件 DTB 自检\n\n")
+                  s.write(f"- DTB 大小：{len(dtb)} 字节\n")
+                  s.write(f"- boot 节点 {boot_cnt} 个（read-only {boot_ro} 处）、"
+                          f"others 节点 {others_cnt} 个（read-only {others_ro} 处）\n")
+                  s.write(f"- read-only 属性总计 {total_ro} 处\n")
+                  s.write(f"- 解锁状态：**{state}**\n\n")
+          PY
+
       - name: 发布 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -187,4 +360,7 @@ jobs:
             - Source: `fxfall/ZWRT@next` (`${{ steps.zwrt.outputs.sha }}`)
             - Config: `${{ inputs.config_file || 'configs/my.config' }}`
             - Extra packages: ${{ env.ADD_EXTRA == 'true' && 'ddns / bind-host / zte-iptv / socat / upnp / zte-sqm / sftp / curl / wget-ssl / htop / prism' || '未添加' }}
+            - 分区解锁：${{ env.UNLOCK_OTHERS == 'true' && 'boot + others 已解锁（可装 bootweb；校准区仍只读）' || '保持只读（原版行为）' }}
+            - uboot-envtools：${{ env.ENVTOOLS == 'true' && '已加入（fw_setenv 可用）' || '未加入' }}
+            - fw_env.config：${{ (env.UNLOCK_OTHERS == 'true' || env.ENVTOOLS == 'true') && '已预置（/dev/mtd0 0x180000 0x80000 0x20000）' || '未加入' }}
           files: release/*
